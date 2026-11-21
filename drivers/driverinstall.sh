@@ -48,9 +48,13 @@ header() { echo -e "\n${CYAN}══ $1 ══${NC}"; }
 
 # ─── Package Manager ────────────────────────────────────────────────────────
 detect_pkg_manager() {
-    # Immutable distros (Bazzite, Silverblue, etc.) have dnf but DKMS
-    # doesn't survive image updates — treat as unsupported.
-    if command -v rpm-ostree &>/dev/null; then echo "immutable"; return; fi
+    # Immutable distros have a working package manager but DKMS modules do
+    # not survive image updates — treat them as unsupported.
+    #   Fedora atomic: rpm-ostree (Silverblue, Kinoite, Bazzite, ...)
+    #   openSUSE atomic: transactional-update (MicroOS, Aeon)
+    if command -v rpm-ostree &>/dev/null || command -v transactional-update &>/dev/null; then
+        echo "immutable"; return
+    fi
 
     if command -v pacman &>/dev/null; then echo "pacman"
     elif command -v apt-get &>/dev/null; then echo "apt"
@@ -108,6 +112,20 @@ install_packages() {
 
 # ─── Prerequisites Check ────────────────────────────────────────────────────
 check_prereqs() {
+    # A build dir can exist yet belong to a different kernel (for example
+    # after a kernel upgrade without reboot). Refuse to build against it.
+    if [ -f "${KERNEL_BUILD}/include/config/kernel.release" ]; then
+        local krelease
+        krelease="$(< "${KERNEL_BUILD}/include/config/kernel.release")"
+        if [ -n "$krelease" ] && [ "$krelease" != "$KERNEL" ]; then
+            header "Kernel Header Mismatch"
+            fail "Headers at ${KERNEL_BUILD} are for ${krelease}, but the running kernel is ${KERNEL}."
+            info "Install headers matching the running kernel, or reboot into the kernel that has headers."
+            echo
+            exit 1
+        fi
+    fi
+
     local need_dkms=0 need_headers=0
     command -v dkms &>/dev/null || need_dkms=1
     [ -d "$KERNEL_BUILD" ] || need_headers=1
@@ -126,8 +144,12 @@ check_prereqs() {
     local pm
     pm="$(detect_pkg_manager)"
     if [ "$pm" = "immutable" ]; then
+        local immutable_name="Fedora atomic (rpm-ostree)"
+        if command -v transactional-update &>/dev/null; then
+            immutable_name="openSUSE MicroOS/Aeon (transactional-update)"
+        fi
         echo
-        warn "Immutable OS detected (rpm-ostree / Bazzite / Silverblue)."
+        warn "Immutable OS detected (${immutable_name})."
         fail "DKMS modules do not survive image updates on immutable systems."
         info "Modules must be layered into the OS image to persist across updates."
         info "Refer to your distro's documentation for building and layering kernel modules."
@@ -172,33 +194,47 @@ check_prereqs() {
     ok "Prerequisites installed"
 }
 
-# ─── Fix missing autoconf.h (arch-headers workaround) ────────────────
+# ─── Repair missing autoconf.h (trimmed kernel headers) ─────────────
+# Some header packages omit include/generated/autoconf.h even though the
+# tree is otherwise complete. Regenerating it from .config is only safe if
+# values are preserved exactly: string values may contain '=' (for example
+# CONFIG_CC_OPT_INLINE_MEMSET="-mllvm -max-store-memset=..."). Parse from
+# the first '=', never with a plain -F= field split.
 fix_autoconf() {
+    local force="${1:-0}"
     local autoconf="${KERNEL_BUILD}/include/generated/autoconf.h"
     local autoconf_dir="${KERNEL_BUILD}/include/generated"
     local config_dir="${KERNEL_BUILD}/include/config"
     local autoconf_dst="${config_dir}/auto.conf"
     local dotconfig="${KERNEL_BUILD}/.config"
-    if [ -f "$autoconf" ] && [ -s "$autoconf" ]; then
+    if [ "$force" -ne 1 ] && [ -f "$autoconf" ] && [ -s "$autoconf" ]; then
         return 0  # already fine
     fi
     if [ ! -f "$dotconfig" ]; then
         fail "Cannot generate autoconf.h: ${dotconfig} not found"
+        fail "The headers at ${KERNEL_BUILD} do not match a buildable kernel tree."
         return 1
     fi
-    warn "autoconf.h missing - seeding from .config"
+    warn "autoconf.h missing or stale - seeding from .config"
     local arch
     for arch in arm arm64 loongarch mips powerpc riscv s390 sparc x86; do
         mkdir -p "${KERNEL_BUILD}/arch/${arch}/crypto"
         touch "${KERNEL_BUILD}/arch/${arch}/crypto/Kconfig"
     done
     mkdir -p "$autoconf_dir" "$config_dir"
-    awk -F= '/^CONFIG_/ && !/^CONFIG_CC_VERSION_TEXT/ {
-        if ($2 == "y")      print "#define " $1 " 1"
-        else if ($2 == "m") print "#define " $1 "_MODULE 1"
-        else if ($2 != "")  print "#define " $1 " " $2
-    }' "$dotconfig" > "$autoconf"
-    if [ ! -s "$autoconf" ]; then
+    awk '
+        /^CONFIG_/ {
+            eq = index($0, "=")
+            if (eq == 0) next
+            key = substr($0, 1, eq - 1)
+            val = substr($0, eq + 1)
+            if (key == "CONFIG_CC_VERSION_TEXT") next
+            if (val == "y")        print "#define " key " 1"
+            else if (val == "m")   print "#define " key "_MODULE 1"
+            else if (val != "")    print "#define " key " " val
+        }
+    ' "$dotconfig" > "$autoconf"
+    if [ ! -s "$autoconf" ] || ! grep -q '^#define CONFIG_' "$autoconf"; then
         fail "Generated autoconf.h is empty — .config may be corrupt"
         return 1
     fi
@@ -474,15 +510,23 @@ do_install() {
         ok "DKMS registered"
     fi
 
-    # 5. Fix autoconf.h if needed
-    fix_autoconf || true
+    # 5. Ensure the kernel build tree is usable before invoking dkms.
+    if ! fix_autoconf; then
+        fail "Kernel headers at ${KERNEL_BUILD} are incomplete; cannot build."
+        info "Install headers matching the running kernel (${KERNEL}) and retry."
+        exit 1
+    fi
 
     # 6. DKMS build (stderr kept visible — users need the real error)
     info "Building modules..."
     if ! dkms build "${PACKAGE}/${VERSION}"; then
-        # Retry with autoconf fix if it failed
-        warn "dkms build failed — seeding autoconf.h from .config and retrying..."
-        fix_autoconf
+        # Retry once after force-regenerating autoconf.h from .config
+        warn "dkms build failed — regenerating autoconf.h from .config and retrying..."
+        if ! fix_autoconf 1; then
+            fail "Kernel headers at ${KERNEL_BUILD} are incomplete; cannot build."
+            info "Install headers matching the running kernel (${KERNEL}) and retry."
+            exit 1
+        fi
         dkms build "${PACKAGE}/${VERSION}"
     fi
     ok "Build successful"
