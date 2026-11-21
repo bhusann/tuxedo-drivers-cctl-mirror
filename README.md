@@ -14,10 +14,10 @@ a readable source tree plus the pre-packed archive `cctl` installs.
 | [`drivers/`](./drivers) | Readable driver sources: `clevo_acpi`, `tuxedo_keyboard`, `tuxedo_io` (+ install script [`drivers/driverinstall.sh`](./drivers/driverinstall.sh)) |
 | [`drivers.tar.gz`](./drivers.tar.gz) | The same tree as a deterministic tarball — this is the file `cctl` downloads and installs |
 
-Raw download URL (used by `cctl drivers-install`):
+Raw download URL (used by `cctl drivers-manage`):
 
 ```
-https://raw.githubusercontent.com/bhusann/tuxedo-drivers-cctl-mirror/main/drivers.tar.gz
+https://raw.githubusercontent.com/bhusann/tuxedo-drivers-cctl-mirror/main/b21a1ea9c6f932240d7321b8d644a6e885e0b8aa3e406115bb878800021b5baf/drivers.tar.gz
 ```
 
 Every GitHub **release of cctl** attaches this same `drivers.tar.gz` (fetched straight
@@ -56,6 +56,10 @@ sudo drivers/driverinstall.sh --install      # DKMS install + modprobe config
 sudo drivers/driverinstall.sh --uninstall    # unload modules + DKMS remove
 drivers/driverinstall.sh --status            # check state (no root needed)
 ```
+
+For manual installation without the script — DKMS registration, in-place
+compilation, loading/unloading, and Secure Boot notes — see
+**[MANUAL_INSTALL.md](./MANUAL_INSTALL.md)**.
 
 ## Credits & License
 
