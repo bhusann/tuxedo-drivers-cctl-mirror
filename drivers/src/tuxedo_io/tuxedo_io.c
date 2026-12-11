@@ -57,6 +57,21 @@ static u32 id_check_uniwill;
 /* Last profile written through this module; firmware and Fn-key changes are invisible. */
 static int32_t last_clevo_perf_profile = -1;
 
+/* Read-only marker at /sys/module/tuxedo_io/parameters/cctl_custom_driver
+ * so cctl can identify its custom tuxedo_io build directly. */
+static int cctl_custom_driver_get(char *buf, const struct kernel_param *kp)
+{
+	(void)kp;
+	return sprintf(buf, "1\n");
+}
+
+static const struct kernel_param_ops cctl_custom_driver_ops = {
+	.get = cctl_custom_driver_get,
+};
+module_param_cb(cctl_custom_driver, &cctl_custom_driver_ops, NULL, 0444);
+MODULE_PARM_DESC(cctl_custom_driver,
+		 "Read-only marker identifying cctl's custom tuxedo_io driver");
+
 static struct uniwill_device_features_t *uw_feats;
 
 static int uw_get_tdp_min(u8 tdp_index);

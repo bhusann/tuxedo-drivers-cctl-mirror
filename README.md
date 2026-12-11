@@ -17,7 +17,7 @@ a readable source tree plus the pre-packed archive `cctl` installs.
 Raw download URL (used by `cctl drivers-manage`):
 
 ```
-https://raw.githubusercontent.com/bhusann/tuxedo-drivers-cctl-mirror/main/b21a1ea9c6f932240d7321b8d644a6e885e0b8aa3e406115bb878800021b5baf/drivers.tar.gz
+https://raw.githubusercontent.com/bhusann/tuxedo-drivers-cctl-mirror/main/430d5f383b05a19932496eefd604c288454aba45f30410590c7e19ccca6edd1e/drivers.tar.gz
 ```
 
 Every GitHub **release of cctl** attaches this same `drivers.tar.gz` (fetched straight
